@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find Your Mistake</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f5f6fb; color: #1d2033; }
+  main { max-width: 640px; margin: auto; padding: 16px; }
+  h1 { font-size: 1.5rem; margin: 8px 0; }
+  .card { background: #fff; border: 1px solid #e2e4f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .step { display: block; width: 100%; text-align: left; font: 1rem ui-monospace, monospace; background: #f5f6fb; color: inherit; border: 2px solid transparent; border-radius: 8px; padding: 10px; margin: 6px 0; cursor: pointer; }
+  .step:hover { border-color: #4f46e5; }
+  .step.wrong { background: #fff1d6; border-color: #e08a00; }
+  .msg { white-space: pre-wrap; padding: 10px 14px; border-radius: 12px; margin: 8px 0; background: #fff; border: 1px solid #e2e4f0; }
+  .me { background: #4f46e5; color: #fff; margin-left: 15%; }
+  button.act { background: #4f46e5; color: #fff; border: 0; border-radius: 8px; padding: 10px 16px; cursor: pointer; }
+  button.soft { background: #e8e7fb; color: #312e81; }
+  button:disabled { opacity: .5; }
+  textarea { width: 100%; font: inherit; padding: 10px; border-radius: 8px; border: 1px solid #c9cce0; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Find Your Mistake</h1>
+  <div class="card" id="upload">
+    <p>Upload a photo of the question and your solution.</p>
+    <input type="file" id="photo" accept="image/*">
+  </div>
+  <div class="card hidden" id="work"><strong id="question"></strong><div id="steps"></div></div>
+  <div id="chat" aria-live="polite"></div>
+  <div class="hidden" id="box">
+    <textarea id="text" rows="3" placeholder="Type your answer or doubt"></textarea>
+    <button class="act" id="send">Send</button>
+    <button class="act soft" id="confused">I'm still confused</button>
+  </div>
+  <button class="act hidden" id="again">Try another question</button>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let session;
+
+function say(text, mine) {
+  const div = document.createElement('div');
+  div.className = 'msg' + (mine ? ' me' : '');
+  div.textContent = text;
+  $('chat').append(div);
+  div.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function busy(on) {
+  document.querySelectorAll('button, input').forEach((el) => (el.disabled = on));
+}
+
+async function post(url, body) {
+  busy(true);
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (data.error) { say(data.error); return null; }
+    return data;
+  } catch {
+    say('Could not reach the tutor. Is the server running?');
+    return null;
+  } finally {
+    busy(false);
+  }
+}
+
+// Shrinks large phone photos before upload
+async function shrink(file) {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width * scale;
+  canvas.height = img.height * scale;
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
+}
+
+$('photo').onchange = async () => {
+  const file = $('photo').files[0];
+  if (!file) return;
+  say('Reading your solution...');
+  const data = await post('/api/analyze', { image: await shrink(file), mimeType: 'image/jpeg' });
+  $('photo').value = '';
+  if (!data) return;
+  if (data.retake) return say('I could not read that clearly. Please take a sharper photo.');
+
+  session = data.id;
+  $('upload').classList.add('hidden');
+  $('chat').replaceChildren();
+  $('work').classList.remove('hidden');
+  $('box').classList.remove('hidden');
+  $('question').textContent = data.question;
+  $('steps').replaceChildren(...data.steps.map((line, i) => {
+    const b = document.createElement('button');
+    b.className = 'step';
+    b.textContent = line;
+    b.onclick = () => turn('pick', i, 'I think it broke here: ' + line);
+    return b;
+  }));
+  say(data.message);
+};
+
+async function turn(type, value, shown) {
+  say(shown, true);
+  const data = await post('/api/turn', { id: session, type, value });
+  if (!data) return;
+  if (data.wrongStep >= 0) $('steps').children[data.wrongStep].classList.add('wrong');
+  say(data.message);
+  if (data.stage === 'done') {
+    $('box').classList.add('hidden');
+    $('again').classList.remove('hidden');
+  }
+}
+
+$('send').onclick = () => {
+  const value = $('text').value.trim();
+  if (!value) return;
+  $('text').value = '';
+  turn('answer', value, value);
+};
+$('confused').onclick = () => turn('confused', '', "I'm still confused");
+$('again').onclick = () => location.reload();
+</script>
+</body>
+</html>
